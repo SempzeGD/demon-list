@@ -15,6 +15,7 @@ static constexpr int PAGE_SIZE = 10;
 static std::vector<int> s_ids;
 static std::vector<int> s_visible;
 static std::map<int, std::string> s_names;
+static std::map<int, int> s_ratings;
 static std::string s_search;
 static std::string s_query;
 static int s_page = 0;
@@ -58,10 +59,36 @@ static CCScale9Sprite* panel(CCSize size, ccColor3B color) {
     return sprite;
 }
 
+static GJDifficultySprite* findDifficulty(CCNode* node) {
+    for (auto child : node->getChildrenExt<CCNode>()) {
+        if (auto sprite = typeinfo_cast<GJDifficultySprite*>(child)) return sprite;
+        if (auto sprite = findDifficulty(child)) return sprite;
+    }
+    return nullptr;
+}
+
 class $modify(DemonBrowserLayer, LevelBrowserLayer) {
     struct Fields {
         bool m_hasArrows = false;
     };
+
+    bool init(GJSearchObject* object) {
+        // cached pages build their rows already inside init, so set this first
+        s_showing = object && !s_query.empty()
+            && std::string(object->m_searchQuery) == s_query;
+        if (!LevelBrowserLayer::init(object)) return false;
+        if (s_showing) this->decorateLater();
+        return true;
+    }
+
+    void decorateLater() {
+        // next frame, when the whole layer and its node IDs exist
+        queueInMainThread([self = Ref<LevelBrowserLayer>(this)] {
+            auto layer = static_cast<DemonBrowserLayer*>(self.data());
+            layer->addPageArrows();
+            layer->decorate();
+        });
+    }
 
     void setupLevelBrowser(CCArray* items) {
         s_showing = m_searchObject && std::string(m_searchObject->m_searchQuery) == s_query
@@ -80,8 +107,7 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
         for (auto level : levels) sorted->addObject(level);
 
         LevelBrowserLayer::setupLevelBrowser(sorted);
-        this->addPageArrows();
-        this->decorate();
+        this->decorateLater();
     }
 
     void decorate() {
@@ -184,6 +210,13 @@ class $modify(LevelCell) {
         auto label = CCLabelBMFont::create(fmt::format("TOP {}", rank).c_str(), "goldFont.fnt");
         if (rank == 1) label->setColor({ 255, 255, 255 });
         if (rank > 3) label->setFntFile("bigFont.fnt");
+        int rating = s_ratings[level->m_levelID.value()];
+        if (rating >= 1 && rating <= 5) {
+            if (auto difficulty = findDifficulty(m_mainLayer)) {
+                // 1 = rate, 2 = feature, 3 = epic, 4 = legendary, 5 = mythic
+                difficulty->updateFeatureState(static_cast<GJFeatureState>(rating - 1));
+            }
+        }
         label->setAnchorPoint({ 1.f, 1.f });
         label->setScale(.5f);
         label->setPosition({ 351.f, m_height - 3.f });
@@ -236,11 +269,17 @@ class $modify(DemonSearchLayer, LevelSearchLayer) {
             }
             s_ids.clear();
             s_names.clear();
+            s_ratings.clear();
             for (auto const& level : json.unwrap()) {
-                int id = static_cast<int>(level["id"].asInt().unwrapOr(0));
+                // short form ["name", id, rating] or the old { "name": ..., "id": ... }
+                bool isArray = level.isArray();
+                int id = static_cast<int>((isArray ? level[1] : level["id"]).asInt().unwrapOr(0));
                 if (id <= 0) continue;
                 s_ids.push_back(id);
-                s_names[id] = level["name"].asString().unwrapOr("");
+                s_names[id] = (isArray ? level[0] : level["name"]).asString().unwrapOr("");
+                s_ratings[id] = static_cast<int>(
+                    (isArray ? level[2] : level["rating"]).asInt().unwrapOr(0)
+                );
             }
             if (s_ids.empty()) return;
             s_search.clear();
