@@ -1,10 +1,10 @@
 {
 	"geode": "6.2.0",
 	"gd": { "win": "2.2091" },
-	"id": "sempzegd.demon-list",
+	"id": "jollyblabi.nldl-integration",
 	"name": "My Demon List",
 	"version": "v1.0.0",
-	"developer": "SempzeGD",
-	"description": "My own demon list inside the game.",
+	"developer": "JollyBlabi",
+	"description": "nldl inside the game WOHOOO.",
 	"dependencies": { "geode.node-ids": ">=v1.23.3" }
 }
