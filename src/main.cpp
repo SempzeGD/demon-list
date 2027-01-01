@@ -4,6 +4,7 @@
 #include <Geode/modify/LevelCell.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
+#include <Geode/ui/TextInput.hpp>
 
 using namespace geode::prelude;
 
@@ -12,6 +13,9 @@ static constexpr auto LIST_URL =
 static constexpr int PAGE_SIZE = 10;
 
 static std::vector<int> s_ids;
+static std::vector<int> s_visible;
+static std::map<int, std::string> s_names;
+static std::string s_search;
 static std::string s_query;
 static int s_page = 0;
 static bool s_showing = false;
@@ -24,13 +28,34 @@ static int rankOf(int id) {
 static CCScene* makePage(int page) {
     s_page = page;
     s_query.clear();
-    int end = std::min<int>(s_ids.size(), (page + 1) * PAGE_SIZE);
+    int end = std::min<int>(s_visible.size(), (page + 1) * PAGE_SIZE);
     for (int i = page * PAGE_SIZE; i < end; i++) {
         if (!s_query.empty()) s_query += ",";
-        s_query += std::to_string(s_ids[i]);
+        s_query += std::to_string(s_visible[i]);
     }
     auto search = GJSearchObject::create(SearchType::Type19, s_query);
     return LevelBrowserLayer::scene(search);
+}
+
+static bool applySearch(std::string const& text) {
+    auto wanted = string::toLower(text);
+    std::vector<int> result;
+    for (int id : s_ids) {
+        if (string::toLower(s_names[id]).find(wanted) != std::string::npos) {
+            result.push_back(id);
+        }
+    }
+    if (result.empty()) return false;
+    s_search = text;
+    s_visible = result;
+    return true;
+}
+
+static CCScale9Sprite* panel(CCSize size, ccColor3B color) {
+    auto sprite = CCScale9Sprite::create("square02b_001.png");
+    sprite->setContentSize(size);
+    sprite->setColor(color);
+    return sprite;
 }
 
 class $modify(DemonBrowserLayer, LevelBrowserLayer) {
@@ -56,6 +81,70 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
 
         LevelBrowserLayer::setupLevelBrowser(sorted);
         this->addPageArrows();
+        this->decorate();
+    }
+
+    void decorate() {
+        if (this->getChildByID("nldl-search"_spr)) return;
+        auto win = CCDirector::get()->getWinSize();
+
+        if (auto background = typeinfo_cast<CCSprite*>(this->getChildByID("background"))) {
+            background->setColor({ 120, 8, 8 });
+        }
+
+        if (m_list) {
+            auto size = m_list->getContentSize();
+            for (auto child : m_list->getChildrenExt<CCNode>()) {
+                if (typeinfo_cast<CCSprite*>(child)) child->setVisible(false);
+            }
+            m_list->setColor({ 15, 0, 0 });
+            m_list->setOpacity(255);
+
+            auto frame = panel(size + CCSize{ 12.f, 12.f }, { 200, 20, 20 });
+            frame->setPosition(size / 2.f);
+            m_list->addChild(frame, -2);
+
+            auto header = panel({ size.width + 24.f, 32.f }, { 20, 0, 0 });
+            header->setPosition({ size.width / 2.f, size.height + 17.f });
+            m_list->addChild(header, 5);
+
+            auto title = CCLabelBMFont::create("NLDL", "goldFont.fnt");
+            if (auto old = m_list->getChildByType<CCLabelBMFont>(0)) old->setVisible(false);
+            title->setPosition(header->getPosition());
+            m_list->addChild(title, 6);
+        }
+
+        auto input = TextInput::create(80.f, "Level...");
+        input->setString(s_search);
+        input->setPosition({ 47.f, win.height - 70.f });
+        input->setID("nldl-search"_spr);
+        this->addChild(input, 20);
+
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+        this->addChild(menu, 20);
+
+        auto addButton = [&](char const* text, char const* texture, float y, auto callback) {
+            auto sprite = ButtonSprite::create(text, "bigFont.fnt", texture, .8f);
+            sprite->setScale(.55f);
+            auto button = CCMenuItemExt::createSpriteExtra(sprite, callback);
+            button->setPosition({ 47.f, y });
+            menu->addChild(button);
+        };
+
+        addButton("Search", "GJ_button_06.png", win.height - 100.f, [input](auto) {
+            if (!applySearch(input->getString())) {
+                Notification::create("No levels found", NotificationIcon::Warning)->show();
+                return;
+            }
+            CCDirector::get()->replaceScene(makePage(0));
+        });
+        if (!s_search.empty()) {
+            addButton("Clear", "GJ_button_04.png", win.height - 124.f, [](auto) {
+                applySearch("");
+                CCDirector::get()->replaceScene(makePage(0));
+            });
+        }
     }
 
     void addPageArrows() {
@@ -78,7 +167,7 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
         };
 
         if (s_page > 0) addArrow(s_page - 1, 25.f, false);
-        if ((s_page + 1) * PAGE_SIZE < static_cast<int>(s_ids.size())) {
+        if ((s_page + 1) * PAGE_SIZE < static_cast<int>(s_visible.size())) {
             addArrow(s_page + 1, win.width - 25.f, true);
         }
     }
@@ -93,10 +182,22 @@ class $modify(LevelCell) {
         if (rank == 0) return;
 
         auto label = CCLabelBMFont::create(fmt::format("TOP {}", rank).c_str(), "goldFont.fnt");
+        if (rank == 1) label->setColor({ 255, 255, 255 });
+        if (rank > 3) label->setFntFile("bigFont.fnt");
         label->setAnchorPoint({ 1.f, 1.f });
         label->setScale(.5f);
         label->setPosition({ 351.f, m_height - 3.f });
         m_mainLayer->addChild(label, 20);
+
+        // the game colors the row after this function, so recolor it next frame
+        queueInMainThread([self = Ref<LevelCell>(this), rank] {
+            if (!self->m_backgroundLayer) return;
+            ccColor3B color = rank % 2 ? ccColor3B{ 95, 10, 10 } : ccColor3B{ 60, 5, 5 };
+            if (rank == 1) color = { 150, 110, 10 };
+            if (rank == 2) color = { 95, 100, 115 };
+            if (rank == 3) color = { 120, 65, 25 };
+            self->m_backgroundLayer->setColor(color);
+        });
     }
 };
 
@@ -134,11 +235,16 @@ class $modify(DemonSearchLayer, LevelSearchLayer) {
                 return;
             }
             s_ids.clear();
+            s_names.clear();
             for (auto const& level : json.unwrap()) {
                 int id = static_cast<int>(level["id"].asInt().unwrapOr(0));
-                if (id > 0) s_ids.push_back(id);
+                if (id <= 0) continue;
+                s_ids.push_back(id);
+                s_names[id] = level["name"].asString().unwrapOr("");
             }
             if (s_ids.empty()) return;
+            s_search.clear();
+            s_visible = s_ids;
             CCDirector::get()->pushScene(CCTransitionFade::create(.5f, makePage(0)));
         });
     }
