@@ -38,6 +38,45 @@ static CCScene* makePage(int page) {
     return LevelBrowserLayer::scene(search);
 }
 
+static void loadList() {
+    static auto* request = new async::TaskHolder<web::WebResponse>();
+    Notification::create("Loading list...", NotificationIcon::Loading, .7f)->show();
+
+    request->spawn(web::WebRequest().get(LIST_URL), [](web::WebResponse response) {
+        auto json = response.json();
+        if (!response.ok() || !json) {
+            Notification::create("Could not load the list", NotificationIcon::Error)->show();
+            return;
+        }
+        std::vector<int> ids;
+        std::map<int, std::string> names;
+        std::map<int, int> ratings;
+        auto list = json.unwrap();
+        for (auto const& level : list) {
+            bool isArray = level.isArray();
+            int id = static_cast<int>((isArray ? level[1] : level["id"]).asInt().unwrapOr(0));
+            if (id <= 0) continue;
+            ids.push_back(id);
+            names[id] = (isArray ? level[0] : level["name"]).asString().unwrapOr("");
+            ratings[id] = static_cast<int>(
+                (isArray ? level[2] : level["rating"]).asInt().unwrapOr(0)
+            );
+        }
+        if (ids.empty()) {
+            Notification::create("The list is empty", NotificationIcon::Warning)->show();
+            return;
+        }
+        s_ids = ids;
+        s_visible = ids;
+        s_names = names;
+        s_ratings = ratings;
+        s_search.clear();
+
+        auto scene = CCTransitionFade::create(.5f, makePage(0));
+        CCDirector::get()->pushScene(scene);
+    });
+}
+
 static bool applySearch(std::string const& text) {
     auto wanted = string::toLower(text);
     std::vector<int> result;
@@ -110,7 +149,40 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
         this->decorateLater();
     }
 
+    void styleList() {
+        if (!m_list || m_list->getChildByID("nldl-frame"_spr)) return;
+        auto size = m_list->getContentSize();
+        for (auto child : m_list->getChildrenExt<CCNode>()) {
+            if (typeinfo_cast<CCSprite*>(child)) child->setVisible(false);
+        }
+        if (auto old = m_list->getChildByType<CCLabelBMFont>(0)) old->setVisible(false);
+        m_list->setColor({ 15, 0, 0 });
+        m_list->setOpacity(255);
+
+        auto frame = panel(size + CCSize{ 12.f, 12.f }, { 200, 20, 20 });
+        frame->setPosition(size / 2.f);
+        frame->setID("nldl-frame"_spr);
+        m_list->addChild(frame, -2);
+
+        auto header = panel({ size.width + 24.f, 32.f }, { 20, 0, 0 });
+        header->setPosition({ size.width / 2.f, size.height + 17.f });
+        m_list->addChild(header, 5);
+
+        auto title = CCLabelBMFont::create("NLDL", "goldFont.fnt");
+        title->setPosition(header->getPosition());
+        m_list->addChild(title, 6);
+
+        // the game's own title would show on top of ours
+        for (auto child : this->getChildrenExt<CCNode>()) {
+            auto label = typeinfo_cast<CCLabelBMFont*>(child);
+            if (label && std::string(label->getString()) == "Online Levels") {
+                label->setVisible(false);
+            }
+        }
+    }
+
     void decorate() {
+        this->styleList();
         if (this->getChildByID("nldl-search"_spr)) return;
         auto win = CCDirector::get()->getWinSize();
 
@@ -118,31 +190,9 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
             background->setColor({ 120, 8, 8 });
         }
 
-        if (m_list) {
-            auto size = m_list->getContentSize();
-            for (auto child : m_list->getChildrenExt<CCNode>()) {
-                if (typeinfo_cast<CCSprite*>(child)) child->setVisible(false);
-            }
-            m_list->setColor({ 15, 0, 0 });
-            m_list->setOpacity(255);
-
-            auto frame = panel(size + CCSize{ 12.f, 12.f }, { 200, 20, 20 });
-            frame->setPosition(size / 2.f);
-            m_list->addChild(frame, -2);
-
-            auto header = panel({ size.width + 24.f, 32.f }, { 20, 0, 0 });
-            header->setPosition({ size.width / 2.f, size.height + 17.f });
-            m_list->addChild(header, 5);
-
-            auto title = CCLabelBMFont::create("NLDL", "goldFont.fnt");
-            if (auto old = m_list->getChildByType<CCLabelBMFont>(0)) old->setVisible(false);
-            title->setPosition(header->getPosition());
-            m_list->addChild(title, 6);
-        }
-
         auto input = TextInput::create(80.f, "Level...");
         input->setString(s_search);
-        input->setPosition({ 47.f, win.height - 70.f });
+        input->setPosition({ 47.f, win.height - 115.f });
         input->setID("nldl-search"_spr);
         this->addChild(input, 20);
 
@@ -158,7 +208,7 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
             menu->addChild(button);
         };
 
-        addButton("Search", "GJ_button_06.png", win.height - 100.f, [input](auto) {
+        addButton("Search", "GJ_button_06.png", win.height - 145.f, [input](auto) {
             if (!applySearch(input->getString())) {
                 Notification::create("No levels found", NotificationIcon::Warning)->show();
                 return;
@@ -166,7 +216,7 @@ class $modify(DemonBrowserLayer, LevelBrowserLayer) {
             CCDirector::get()->replaceScene(makePage(0));
         });
         if (!s_search.empty()) {
-            addButton("Clear", "GJ_button_04.png", win.height - 124.f, [](auto) {
+            addButton("Clear", "GJ_button_04.png", win.height - 169.f, [](auto) {
                 applySearch("");
                 CCDirector::get()->replaceScene(makePage(0));
             });
@@ -208,8 +258,9 @@ class $modify(LevelCell) {
         if (rank == 0) return;
 
         auto label = CCLabelBMFont::create(fmt::format("TOP {}", rank).c_str(), "goldFont.fnt");
-        if (rank == 1) label->setColor({ 255, 255, 255 });
-        if (rank > 3) label->setFntFile("bigFont.fnt");
+        if (rank > 1) label->setFntFile("bigFont.fnt");
+        if (rank == 2) label->setColor({ 215, 230, 255 });
+        if (rank == 3) label->setColor({ 255, 175, 105 });
         int rating = s_ratings[level->m_levelID.value()];
         if (rating >= 1 && rating <= 5) {
             if (auto difficulty = findDifficulty(m_mainLayer)) {
@@ -221,6 +272,19 @@ class $modify(LevelCell) {
         label->setScale(.5f);
         label->setPosition({ 351.f, m_height - 3.f });
         m_mainLayer->addChild(label, 20);
+
+        // top 3: slightly bigger, with a small star next to the text
+        if (rank <= 3) {
+            label->setScale(rank == 1 ? .65f : .55f);
+            auto star = CCSprite::createWithSpriteFrameName("GJ_starsIcon_001.png");
+            star->setColor(rank == 1 ? ccColor3B{ 255, 255, 255 } : label->getColor());
+            star->setScale(.55f);
+            star->setPosition({
+                label->getPositionX() - label->getScaledContentSize().width - 8.f,
+                label->getPositionY() - label->getScaledContentSize().height / 2.f
+            });
+            m_mainLayer->addChild(star, 20);
+        }
 
         // the game colors the row after this function, so recolor it next frame
         queueInMainThread([self = Ref<LevelCell>(this), rank] {
@@ -235,10 +299,6 @@ class $modify(LevelCell) {
 };
 
 class $modify(DemonSearchLayer, LevelSearchLayer) {
-    struct Fields {
-        async::TaskHolder<web::WebResponse> m_request;
-    };
-
     bool init(int type) {
         if (!LevelSearchLayer::init(type)) return false;
         s_showing = false;
@@ -247,44 +307,15 @@ class $modify(DemonSearchLayer, LevelSearchLayer) {
         if (!menu) return true;
 
         auto icon = CCSprite::create("nldl.png"_spr);
-        icon->setScale(47.f / icon->getContentSize().width);
+        icon->setScale(36.f / icon->getContentSize().width);
 
         auto button = CCMenuItemExt::createSpriteExtra(
             icon,
-            [this](auto) { this->openList(); }
+            [](auto) { loadList(); }
         );
         button->setID("demon-list-button"_spr);
         menu->addChild(button);
         menu->updateLayout();
         return true;
-    }
-
-    void openList() {
-        Notification::create("Loading list...", NotificationIcon::Loading, .7f)->show();
-        m_fields->m_request.spawn(web::WebRequest().get(LIST_URL), [](web::WebResponse response) {
-            auto json = response.json();
-            if (!response.ok() || !json) {
-                Notification::create("Could not load the list", NotificationIcon::Error)->show();
-                return;
-            }
-            s_ids.clear();
-            s_names.clear();
-            s_ratings.clear();
-            for (auto const& level : json.unwrap()) {
-                // short form ["name", id, rating] or the old { "name": ..., "id": ... }
-                bool isArray = level.isArray();
-                int id = static_cast<int>((isArray ? level[1] : level["id"]).asInt().unwrapOr(0));
-                if (id <= 0) continue;
-                s_ids.push_back(id);
-                s_names[id] = (isArray ? level[0] : level["name"]).asString().unwrapOr("");
-                s_ratings[id] = static_cast<int>(
-                    (isArray ? level[2] : level["rating"]).asInt().unwrapOr(0)
-                );
-            }
-            if (s_ids.empty()) return;
-            s_search.clear();
-            s_visible = s_ids;
-            CCDirector::get()->pushScene(CCTransitionFade::create(.5f, makePage(0)));
-        });
     }
 };
