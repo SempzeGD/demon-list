@@ -1,0 +1,19 @@
+name: Build mod
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore: ['list.json', '**.md']
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          target: Win64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geode-mod
+          path: ${{ steps.build.outputs.build-output }}
