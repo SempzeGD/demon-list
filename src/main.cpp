@@ -112,8 +112,11 @@ class $modify(DemonSearchLayer, LevelSearchLayer) {
         auto menu = this->getChildByID("other-filter-menu");
         if (!menu) return true;
 
+        auto icon = CCSprite::create("nldl.png"_spr);
+        icon->setScale(47.f / icon->getContentSize().width);
+
         auto button = CCMenuItemExt::createSpriteExtra(
-            CircleButtonSprite::createWithSpriteFrameName("GJ_starsIcon_001.png"),
+            icon,
             [this](auto) { this->openList(); }
         );
         button->setID("demon-list-button"_spr);
